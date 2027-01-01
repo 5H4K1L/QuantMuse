@@ -1,5 +1,5 @@
 from binance.client import Client
-from binance.websockets import BinanceSocketManager
+from binance import ThreadedWebsocketManager as BinanceSocketManager
 from datetime import datetime
 import pandas as pd
 import logging
@@ -165,4 +165,11 @@ class BinanceFetcher:
             return df
         except Exception as e:
             self.logger.error(f"Error fetching recent trades: {str(e)}")
-            raise DataFetchError(f"Failed to fetch recent trades: {str(e)}") 
+            raise DataFetchError(f"Failed to fetch recent trades: {str(e)}")
+
+    def get_current_price(self, symbol: str = "BTCUSD") -> float:
+        ticker = self.client.get_symbol_ticker(symbol=symbol)
+        return float(ticker["price"])
+
+    def get_market_depth(self, symbol: str = "BTCUSD", limit: int = 100) -> Dict:
+        return self.get_order_book(symbol=symbol, limit=limit)
