@@ -1,10 +1,12 @@
 from binance.client import Client
 from binance import ThreadedWebsocketManager as BinanceSocketManager
 from datetime import datetime
+import os
 import pandas as pd
 import logging
 from typing import Optional, Dict, Any, Callable
 import asyncio
+from ..env import load_env
 from ..utils.exceptions import DataFetchError
 
 class BinanceFetcher:
@@ -17,14 +19,26 @@ class BinanceFetcher:
         :param api_secret: Binance API secret (可选)
         """
         self.logger = logging.getLogger(__name__)
+        load_env()
+        api_key = api_key or os.getenv("BINANCE_API_KEY") or None
+        api_secret = api_secret or os.getenv("BINANCE_API_SECRET") or None
+        self.tld = (os.getenv("BINANCE_TLD") or "").strip().lower() or None
         try:
-            self.client = Client(api_key, api_secret, tld='us')
+            client_kwargs = {"tld": self.tld} if self.tld else {}
+            self.client = Client(api_key, api_secret, **client_kwargs)
             self.bm = None  # WebSocket管理器
             self.ws_connections = {}  # 存储WebSocket连接
             self.logger.info("Binance fetcher initialized successfully")
         except Exception as e:
             self.logger.error(f"Failed to initialize Binance client: {str(e)}")
             raise
+
+    def _normalize_symbol(self, symbol: str) -> str:
+        """Use USDT pairs on Binance global; keep USD pairs on Binance US."""
+        symbol = symbol.upper()
+        if self.tld != "us" and symbol.endswith("USD") and not symbol.endswith("USDT"):
+            return f"{symbol}T"
+        return symbol
 
     def fetch_historical_data(
         self,
@@ -49,6 +63,7 @@ class BinanceFetcher:
             end_str = int(end_time.timestamp() * 1000) if end_time else None
             
             # 获取K线数据
+            symbol = self._normalize_symbol(symbol)
             klines = self.client.get_klines(
                 symbol=symbol,
                 interval=interval,
@@ -140,7 +155,7 @@ class BinanceFetcher:
         :return: 订单簿数据
         """
         try:
-            depth = self.client.get_order_book(symbol=symbol, limit=limit)
+            depth = self.client.get_order_book(symbol=self._normalize_symbol(symbol), limit=limit)
             return {
                 'bids': [[float(price), float(qty)] for price, qty in depth['bids']],
                 'asks': [[float(price), float(qty)] for price, qty in depth['asks']]
@@ -157,7 +172,7 @@ class BinanceFetcher:
         :return: 最近成交数据
         """
         try:
-            trades = self.client.get_recent_trades(symbol=symbol, limit=limit)
+            trades = self.client.get_recent_trades(symbol=self._normalize_symbol(symbol), limit=limit)
             df = pd.DataFrame(trades)
             df['time'] = pd.to_datetime(df['time'], unit='ms')
             df['price'] = df['price'].astype(float)
@@ -168,7 +183,7 @@ class BinanceFetcher:
             raise DataFetchError(f"Failed to fetch recent trades: {str(e)}")
 
     def get_current_price(self, symbol: str = "BTCUSD") -> float:
-        ticker = self.client.get_symbol_ticker(symbol=symbol)
+        ticker = self.client.get_symbol_ticker(symbol=self._normalize_symbol(symbol))
         return float(ticker["price"])
 
     def get_market_depth(self, symbol: str = "BTCUSD", limit: int = 100) -> Dict:
