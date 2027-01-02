@@ -2,10 +2,13 @@ import pandas as pd
 import numpy as np
 from typing import Dict, List, Any, Optional, Union
 import logging
+import os
 from datetime import datetime, timedelta
 import json
 from dataclasses import dataclass
 from abc import ABC, abstractmethod
+
+from ..env import load_env
 
 @dataclass
 class LLMResponse:
@@ -45,22 +48,29 @@ class LLMProvider(ABC):
 class OpenAIProvider(LLMProvider):
     """OpenAI LLM provider"""
     
-    def __init__(self, api_key: str, model: str = "gpt-3.5-turbo"):
-        self.api_key = api_key
-        self.model = model
+    def __init__(self, api_key: str = None, model: str = None,
+                 base_url: str = None):
+        load_env()
+        self.api_key = api_key or os.getenv("OPENAI_API_KEY")
+        if not self.api_key:
+            raise ValueError("OpenAI-compatible API key required")
+        self.model = model or os.getenv("OPENAI_MODEL") or "gpt-3.5-turbo"
+        self.base_url = base_url or os.getenv("OPENAI_BASE_URL") or None
         self.logger = logging.getLogger(__name__)
-        
+
         try:
-            import openai
-            openai.api_key = api_key
-            self.client = openai
+            from openai import OpenAI
+            client_kwargs = {"api_key": self.api_key}
+            if self.base_url:
+                client_kwargs["base_url"] = self.base_url
+            self.client = OpenAI(**client_kwargs)
         except ImportError:
-            raise ImportError("OpenAI package not installed. Install with: pip install openai")
+            raise ImportError("OpenAI package not installed. Install with: pip install 'openai>=1.0'")
     
     def generate_response(self, prompt: str, **kwargs) -> LLMResponse:
         """Generate response using OpenAI"""
         try:
-            response = self.client.ChatCompletion.create(
+            response = self.client.chat.completions.create(
                 model=self.model,
                 messages=[
                     {"role": "system", "content": "You are a financial analyst and trading expert."},
@@ -69,15 +79,16 @@ class OpenAIProvider(LLMProvider):
                 temperature=kwargs.get('temperature', 0.3),
                 max_tokens=kwargs.get('max_tokens', 1000)
             )
-            
+
+            usage = getattr(response, "usage", None)
             return LLMResponse(
-                content=response.choices[0].message.content,
+                content=response.choices[0].message.content or "",
                 confidence=0.8,  # OpenAI doesn't provide confidence scores
                 metadata={'finish_reason': response.choices[0].finish_reason},
                 timestamp=datetime.now(),
                 model_used=self.model,
-                tokens_used=response.usage.total_tokens,
-                cost=self._calculate_cost(response.usage)
+                tokens_used=getattr(usage, "total_tokens", 0) or 0,
+                cost=self._calculate_cost(usage)
             )
             
         except Exception as e:
@@ -95,15 +106,19 @@ class OpenAIProvider(LLMProvider):
     
     def _calculate_cost(self, usage) -> float:
         """Calculate cost based on token usage"""
+        if usage is None:
+            return 0.0
         # Approximate costs (may vary)
         costs = {
             'gpt-3.5-turbo': {'input': 0.0015, 'output': 0.002},
             'gpt-4': {'input': 0.03, 'output': 0.06}
         }
-        
-        model_costs = costs.get(self.model, costs['gpt-3.5-turbo'])
-        return (usage.prompt_tokens * model_costs['input'] + 
-                usage.completion_tokens * model_costs['output']) / 1000
+
+        model_costs = costs.get(self.model)
+        if model_costs is None:
+            return 0.0
+        return ((getattr(usage, "prompt_tokens", 0) or 0) * model_costs['input'] +
+                (getattr(usage, "completion_tokens", 0) or 0) * model_costs['output']) / 1000
 
 class LocalLLMProvider(LLMProvider):
     """Local LLM provider using transformers"""
@@ -162,8 +177,9 @@ class LocalLLMProvider(LLMProvider):
 class LLMIntegration:
     """LangChain + LLM integration for trading system"""
     
-    def __init__(self, provider: str = "openai", api_key: str = None, 
-                 model: str = "gpt-3.5-turbo"):
+    def __init__(self, provider: str = "openai", api_key: str = None,
+                 model: str = None):
+        load_env()
         self.logger = logging.getLogger(__name__)
         self.provider = self._initialize_provider(provider, api_key, model)
         
@@ -181,11 +197,9 @@ class LLMIntegration:
     def _initialize_provider(self, provider: str, api_key: str, model: str) -> LLMProvider:
         """Initialize LLM provider"""
         if provider.lower() == "openai":
-            if not api_key:
-                raise ValueError("OpenAI API key required")
             return OpenAIProvider(api_key, model)
         elif provider.lower() == "local":
-            return LocalLLMProvider(model)
+            return LocalLLMProvider(model or "microsoft/DialoGPT-medium")
         else:
             raise ValueError(f"Unsupported provider: {provider}")
     

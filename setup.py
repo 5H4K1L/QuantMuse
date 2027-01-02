@@ -26,7 +26,7 @@ setup(
             'pytest-asyncio'
         ],
         'ai': [
-            'openai',
+            'openai>=1.0',
             'langchain',
             'langchain-openai',
             'langchain-community',
